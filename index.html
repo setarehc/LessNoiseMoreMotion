@@ -1,0 +1,1100 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <meta name="description"
+        content="A simple recipe for diffusion on raw joint positions: predict clean motion, use a velocity loss, sample t from a logit-normal distribution, and use a simple Euler solver.">
+    <meta name="keywords" content="human motion generation, diffusion, flow matching, x-prediction, text-to-motion, jitter">
+
+    <meta property="og:title" content="Less Noise, More Motion: Revisiting Human Motion Diffusion" />
+    <meta property="og:description"
+        content="Predicting clean motion removes the jitter of diffusion models trained on raw joint positions." />
+    <meta property="og:url" content="https://setarehc.github.io/LessNoiseMoreMotion/" />
+    <meta property="og:image" content="https://setarehc.github.io/LessNoiseMoreMotion/static/figures/teaser-pdf2png.png" />
+    <meta property="og:image:width" content="2800" />
+    <meta property="og:image:height" content="810" />
+
+
+    <title>Less Noise, More Motion: Revisiting Human Motion Diffusion</title>
+    <!-- Google tag (gtag.js) -->
+    <!-- NOTE: this tag ID was carried over from the CondMDI page; replace it with a new one to keep stats separate. -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-FMS76QJFFV"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+
+        function gtag() {
+            dataLayer.push(arguments);
+        }
+
+        gtag('js', new Date());
+
+        gtag('config', 'G-FMS76QJFFV');
+    </script>
+
+    <link href="https://fonts.googleapis.com/css?family=Google+Sans|Noto+Sans|Castoro" rel="stylesheet">
+
+    <link rel="stylesheet" href="static/css/bulma.min.css">
+    <link rel="stylesheet" href="static/css/bulma-carousel.min.css">
+    <link rel="stylesheet" href="static/css/bulma-slider.min.css">
+    <link rel="stylesheet" href="static/css/fontawesome.all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/jpswalsh/academicons@1/css/academicons.min.css">
+    <link rel="stylesheet" href="static/css/index.css">
+
+    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
+    <script defer src="static/js/fontawesome.all.min.js"></script>
+    <script src="static/js/bulma-carousel.min.js"></script>
+    <script src="static/js/bulma-slider.min.js"></script>
+    <script src="static/js/index.js"></script>
+
+    <!-- MathJax for inline math (x-prediction, v-loss, ...) -->
+    <script>
+        window.MathJax = { tex: { inlineMath: [['\\(', '\\)']] } };
+    </script>
+    <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+
+    <style>
+        .results-table {
+            margin: 0 auto 1rem auto;
+            font-size: 0.95rem;
+        }
+
+        .results-table th,
+        .results-table td {
+            text-align: center !important;
+            vertical-align: middle !important;
+        }
+
+        .results-table td:first-child,
+        .results-table th:first-child {
+            text-align: left !important;
+        }
+
+        .results-table tr.ours-row td {
+            background-color: #eaf2fa;
+        }
+
+        .results-table tr.real-row td {
+            color: #777;
+        }
+
+        /* Wide tables scroll sideways on phones instead of widening the page */
+        .table-container {
+            max-width: calc(100vw - 3rem);
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .table-caption {
+            font-size: 0.9rem;
+            color: #555;
+            margin-bottom: 2rem;
+        }
+
+        .recipe-box {
+            border-left: 4px solid #3672b9;
+            background-color: #f5f8fc;
+            padding: 1rem 1.5rem;
+            margin: 1.5rem 0;
+        }
+
+        .teaser-wide {
+            width: 90vw;
+            max-width: 1040px;
+            margin: 1.5rem auto 0 auto;
+        }
+
+        /* Purisa (TLWG, GPL-2+ with font exception), Latin subset, to match the slides and figures */
+        @font-face {
+            font-family: 'Purisa';
+            src: local('Purisa'), url('static/fonts/Purisa.woff') format('woff');
+            font-weight: normal;
+            font-style: normal;
+        }
+
+        @font-face {
+            font-family: 'Purisa';
+            src: local('Purisa Bold'), local('Purisa-Bold'), url('static/fonts/Purisa-Bold.woff') format('woff');
+            font-weight: bold;
+            font-style: normal;
+        }
+
+        .handwritten {
+            font-family: 'Purisa', 'Comic Sans MS', cursive;
+            font-style: normal;
+            font-weight: bold;
+            font-size: 0.9rem;
+        }
+
+        /* Prompt shown above each row of result clips */
+        .prompt-caption {
+            text-align: center;
+            margin-top: 1.5rem;
+            margin-bottom: 0.25rem;
+        }
+
+        .pred-baseline {
+            color: #d9622b;
+            font-weight: 600;
+        }
+
+        .pred-ours {
+            color: #3672b9;
+            font-weight: 600;
+        }
+    </style>
+</head>
+
+<body>
+
+
+    <section class="publication-header">
+        <div class="hero-body">
+            <div class="container is-max-widescreen">
+                <div class="column has-text-centered">
+                    <h1 class="title is-2 publication-title">Less Noise, More Motion: Revisiting Human Motion Diffusion</h1>
+                </div>
+            </div>
+        </div>
+
+    </section>
+
+    <section class="publication-author-block">
+
+        <div class="hero-body">
+            <div class="container is-max-desktop">
+                <div class="columns is-centered">
+                    <div class="column has-text-centered">
+
+                        <div class="column has-text-centered">
+                            <div class="is-size-5 publication-authors">
+                                <span class="author-block">
+                                    <a href="https://setarehc.github.io/" target="_blank">Setareh Cohan</a>,
+                                    <a href="https://www.cs.ubc.ca/~van/" target="_blank">Michiel van de Panne</a>
+                                </span>
+                            </div>
+                        </div>
+
+                        <div class="is-size-5 publication-authors">
+                            <span class="author-block">University of British Columbia</span>
+                        </div>
+
+                        <div class="column has-text-centered">
+                            <div class="publication-links">
+                                <!-- TODO: replace with the arXiv abstract URL once the paper is live. -->
+                                <span class="link-block">
+                                    <a href="https://arxiv.org/abs/XXXX.XXXXX" target="_blank"
+                                        class="external-link button is-normal is-rounded">
+                                        <span class="icon">
+                                            <i class="ai ai-arxiv"></i>
+                                        </span>
+                                        <span>Paper</span>
+                                    </a>
+                                </span>
+
+                                <!-- TODO: link the code repository once released. -->
+                                <span class="link-block">
+                                    <a class="external-link button is-normal is-rounded" disabled>
+                                        <span class="icon">
+                                            <i class="fab fa-github"></i>
+                                        </span>
+                                        <span>Code (coming soon)</span>
+                                    </a>
+                                </span>
+
+                                <!-- TODO: once the video is on YouTube, replace this with
+                                     <a href="https://youtu.be/VIDEO_ID" target="_blank" class="external-link button is-normal is-rounded">
+                                     and change the label back to "Video". -->
+                                <span class="link-block">
+                                    <a class="external-link button is-normal is-rounded" disabled>
+                                        <span class="icon">
+                                            <i class="fab fa-youtube"></i>
+                                        </span>
+                                        <span>Video (coming soon)</span>
+                                    </a>
+                                </span>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="hero teaser">
+        <!-- Teaser image gets its own wider container so the text inside the figure stays readable. -->
+        <div class="teaser-wide has-text-centered">
+            <!-- Converted from figures/teaser_with_symbols.pdf (no PNG/SVG source found) -->
+            <img src="static/figures/teaser-pdf2png.png" alt="teaser figure" width="100%" />
+        </div>
+        <div class="container is-max-desktop">
+            <div class="hero-body">
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/teaser/walk-hold_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 246.6)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/teaser/walk-hold_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 45.8)</small></p>
+                        </div>
+                    </div>
+                <h2 class="subtitle has-text-centered">
+                    <b>A simple recipe for diffusion on raw joint positions.</b>
+                    The standard flow matching baseline (<span class="pred-baseline">\(\mathbf{v}\)-prediction,
+                        \(\mathbf{v}\)-loss</span>) produces visible jitter on raw joints, which FID fails to capture.
+                    Predicting the clean motion instead (<span class="pred-ours">\(\mathbf{x}\)-prediction,
+                        \(\mathbf{v}\)-loss</span>), combined with a logit-normal \(t\)-sampler and a simple Euler
+                    solver, generates smooth motions with better FID and half the Jerk.
+                </h2>
+
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero is-light" id="video">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <!-- TODO: embed the narrated video once it is on YouTube (replace VIDEO_ID and uncomment):
+                    <div class="item">
+                        <p style="margin-bottom: 30px">
+                            <iframe width="720" height="405" src="https://www.youtube.com/embed/VIDEO_ID"
+                                title="YouTube video player" frameborder="0"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowfullscreen></iframe>
+                        </p>
+                    </div>
+                    -->
+                    <h2 class="title is-3">Abstract</h2>
+                    <div class="content has-text-justified">
+                        <p>
+                            Diffusion and flow matching human motion models require three coupled design choices: the
+                            motion representation (raw joint positions, engineered redundant features, or autoencoder
+                            latents), the prediction target (velocity, noise, or clean motion), and the loss space.
+                            Current works inherit their prediction targets and loss objectives from image generation or
+                            set them for convenience and rely on redundant or latent representations, which can help hide
+                            unwanted generative noise at the cost of error-prone processing, lossy reconstruction, and
+                            challenges in applying spatial control. Raw joint positions are a simpler representation, but
+                            we observe that standard velocity and noise prediction models operating on them produce motion
+                            jitter and bone-length fluctuations that metrics such as FID fail to capture. We conduct a
+                            systematic study on this design space and train a flow-matching Transformer with all nine
+                            prediction-loss combinations on the HumanML3D and KIT-ML datasets. We find that clean motion
+                            prediction is key to producing high-quality predictions for diffusion models trained on raw
+                            joint position data. This matches the FID of velocity prediction with half the Jerk (a proxy
+                            for jitter), converges in half the training iterations, and performs well even at 5M
+                            parameters. When combined with a logit-normal timestep sampler and simple Euler solver, it
+                            lowers HumanML3D FID by 40% over prior raw-motion diffusion methods at three to four times
+                            fewer network evaluations. This advantage vanishes when applied to autoencoder latent motion
+                            features, which supports our hypothesis that the relative advantage of clean motion
+                            prediction stems from the intrinsic low-dimensional nature of plausible human motion data.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">Key Findings</h2>
+                    <div class="content has-text-justified">
+                        <ul>
+                            <li><b>The prediction target matters far more than the loss space.</b>
+                                Predicting clean motion (\(\mathbf{x}\)-prediction) yields the highest distributional
+                                fidelity and the smoothest motion, whichever loss it is trained with.</li>
+                            <li><b>Standard text-to-motion metrics hide the jitter.</b>
+                                \(\mathbf{v}\)-\(\mathbf{v}\) (\(\mathbf{v}\)-prediction, \(\mathbf{v}\)-loss) and \(\mathbf{x}\)-\(\mathbf{v}\) (\(\mathbf{x}\)-prediction, \(\mathbf{v}\)-loss) models are comparable in
+                                FID and R-Precision, but \(\mathbf{v}\)-prediction produces jittery motions with much
+                                higher Acceleration, Jerk and Bone-length Change.</li>
+                            <li><b>Training and parameter efficiency.</b>
+                                \(\mathbf{x}\)-prediction reaches target quality in roughly half the training iterations
+                                of \(\mathbf{v}\)-prediction. A compact 5M-parameter \(\mathbf{x}\)-prediction model
+                                yields smoother motion than a 130M-parameter \(\mathbf{v}\)-prediction model.</li>
+                            <li><b>Lower inference cost.</b>
+                                With a logit-normal \(t\)-sampler and a 50-step Euler solver, our recipe lowers FID and
+                                halves Jerk relative to the \(\mathbf{v}\)-prediction <span class="pred-baseline">Baseline</span> recipe, at three to four
+                                times fewer network evaluations than its adaptive Dopri5 solver.</li>
+                            <li><b>Latent space supports the manifold hypothesis.</b>
+                                On autoencoder latents, the gap between \(\mathbf{x}\)- and \(\mathbf{v}\)-prediction
+                                vanishes, suggesting that the advantage of \(\mathbf{x}\)-prediction is tied to the low
+                                intrinsic dimensionality of human motion in raw joint space.</li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero is-light">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">Why Raw Joints Jitter</h2>
+                    <div class="content has-text-justified">
+                        <p>
+                            Training on raw joint positions is attractive: it needs no hand-engineered features, no
+                            autoencoder and lossy reconstruction, and directly supports spatial control such as
+                            trajectory and keyframe conditioning. But it also leaves nothing between the network and
+                            the data. Redundant features and latent decoders implicitly smooth the output; on raw
+                            joints, the generative noise is re-exposed.
+                        </p>
+                        <p>
+                            Valid poses are constrained by the kinematic tree, fixed bone lengths and joint limits, and
+                            occupy a small, low-dimensional manifold within the ambient space. Velocity and noise
+                            prediction must predict a high-dimensional noise component, and small errors push samples
+                            off this manifold, showing up as jitter and bone-length fluctuations. Predicting the clean
+                            motion directly, as recently suggested for raw-pixel image diffusion, keeps the generation
+                            anchored to the data manifold.
+                        </p>
+                        <p>
+                            We study this with a controlled setup: a Diffusion Transformer trained with flow
+                            matching on absolute joint positions, with all nine combinations of prediction target
+                            (\(\mathbf{v}\), \(\boldsymbol{\epsilon}\), \(\mathbf{x}\)) and loss space
+                            (\(\mathbf{v}\), \(\boldsymbol{\epsilon}\), \(\mathbf{x}\)), on HumanML3D and KIT-ML.
+                            Our <span class="pred-baseline">Baseline</span> is the raw-joint recipe of ACMDM
+                            <a href="https://arxiv.org/abs/2505.19377" target="_blank">[Meng et al. 2025]</a>, a recent text-to-motion model
+                            that uses \(\mathbf{v}\)-prediction, \(\mathbf{v}\)-loss, uniform \(t\) sampling and an
+                            adaptive Dopri5 solver; we keep its architecture and change one design choice at a time.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <!-- Qualitative comparison -->
+    <section class="hero is-small">
+        <div class="hero-body">
+            <div class="container is-max-desktop">
+                <div class="column is-centered has-text-centered">
+                    <h2 class="title is-3">Baseline vs. Ours</h2>
+                    <div class="content has-text-justified">
+                        <p>
+                            Motions generated for the same text prompt by the
+                            <span class="pred-baseline">Baseline</span>
+                            (\(\mathbf{v}\)-prediction, \(\mathbf{v}\)-loss, uniform \(t\), Dopri5 solver) and by
+                            <span class="pred-ours">Ours</span> (\(\mathbf{x}\)-prediction, \(\mathbf{v}\)-loss,
+                            logit-normal \(t\), 50-step Euler solver). The baseline shows frame-to-frame jitter that
+                            is visible in the motion but not reflected in FID. The Jerk of each motion (m/s&sup3;) is
+                            given below it.
+                        </p>
+                    </div>
+
+                    <h3 class="title is-5">HumanML3D test prompts</h3>
+                    <p class="table-caption">Real test motion (grey), Baseline (orange) and Ours (blue).</p>
+                    <p class="prompt-caption handwritten">"the person is playing a violin with his left hand."</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/violin_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 5.2)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/violin_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 147.9)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/violin_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 41.2)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"a person takes an object and throws it over his head with his right hand"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/throw_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 4.2)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/throw_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 331.4)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/throw_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 54.9)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"a figure seems to be playing golf and preparing to golf swing"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/golf_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 7.2)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/golf_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 249.6)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/golf_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 57.6)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"the person motions as to pick up a bag or item from the floor with their right hand, and begins walking forward at a moderate pace"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/bag_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 39.0)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/bag_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 170.5)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/bag_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 56.7)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"a person sweeping the floor"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/sweep_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 25.5)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/sweep_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 158.2)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/sweep_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 44.4)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"he walks while holding onto a handrail"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/handrail_real.mp4" type="video/mp4">
+                            </video>
+                            <p>Real <small>(Jerk 38.9)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/handrail_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 284.8)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/test/handrail_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 51.6)</small></p>
+                        </div>
+                    </div>
+                    <br />
+                    <h3 class="title is-5">Unseen prompts</h3>
+                    <p class="table-caption">Prompts written by us, not from the HumanML3D dataset.</p>
+                    <p class="prompt-caption handwritten">"A person dancing waltz"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/waltz_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 282.4)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/waltz_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 50.7)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"A person does sun salutation in yoga"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/sun-salutation_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 913.0)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/sun-salutation_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 41.8)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"A person takes 3 steps forward, sits down"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/steps-sit_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 139.4)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/steps-sit_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 45.4)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"A person walks sideways to the left"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/sideways_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 158.0)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/sideways_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 42.7)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"a person walking like a zombie"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/zombie-rep3_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 226.6)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/unseen/zombie-rep3_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 42.6)</small></p>
+                        </div>
+                    </div>
+                    <br />
+                    <h3 class="title is-5">A closer look</h3>
+                    <p class="table-caption">Close-ups played at 0.25&times; speed, with the trajectories of the last
+                        20 frames, show the jitter of the baseline.</p>
+                    <p class="prompt-caption handwritten">"a person walking like a zombie"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/zombie-rep7_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 171.8)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/zombie-rep7_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 50.8)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"the person stars moving both hands in an up and down motion"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/move-arms_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 148.0)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/move-arms_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 43.8)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"a man stands up, walks clock-wise in a circle, then sits back down"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/stand-circle-sit_baseline.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-baseline">Baseline</span> <small>(Jerk 249.6)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="80%">
+                                <source src="static/videos/closeup/stand-circle-sit_ours.mp4" type="video/mp4">
+                            </video>
+                            <p><span class="pred-ours">Ours</span> <small>(Jerk 60.1)</small></p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero is-light">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">Prediction Target \(\times\) Loss Space</h2>
+                    <div class="content has-text-justified">
+                        <p>
+                            Every \(\mathbf{x}\)-prediction model performs well, whichever loss it is trained with.
+                            Every \(\boldsymbol{\epsilon}\)-prediction model performs poorly, as converting its output
+                            to velocity divides by \(t\) and is very sensitive to errors near \(t=0\).
+                            \(\mathbf{v}\)-prediction sits in between and is sensitive to the loss. In the FID-Jerk
+                            plane, the three \(\mathbf{x}\)-prediction models lie closest to the bottom left corner.
+                        </p>
+                        <div class="has-text-centered">
+                            <!-- Export of figures/teaser_fid_jerk_floored_by_output_linked.pdf from the paper -->
+                            <img src="static/figures/fid_jerk_grid.png" alt="FID vs Jerk for all nine models"
+                                style="width: 70%;" />
+                        </div>
+                        <p class="table-caption has-text-centered">
+                            All nine prediction \(\times\) loss combinations on HumanML3D (log scale; lower left is
+                            better). The dashed line is the Jerk of the real test motions.
+                        </p>
+                    </div>
+
+                    <h3 class="title is-5">Top recipes on HumanML3D</h3>
+                    <div class="table-container">
+                    <table class="table is-narrow is-hoverable results-table">
+                        <thead>
+                            <tr>
+                                <th>Model</th>
+                                <th>FID &darr;</th>
+                                <th>Top 1 &uarr;</th>
+                                <th>Diversity &rarr;</th>
+                                <th>Accel. &rarr;<br /><small>m/s&sup2;</small></th>
+                                <th>Jerk &rarr;<br /><small>m/s&sup3;</small></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="real-row">
+                                <td>Real</td>
+                                <td>&ndash;</td>
+                                <td>0.500</td>
+                                <td>10.506</td>
+                                <td>2.764</td>
+                                <td>48.9</td>
+                            </tr>
+                            <tr>
+                                <td>\(\mathbf{v}\)-\(\mathbf{v}\), Euler</td>
+                                <td>0.149</td>
+                                <td>0.499</td>
+                                <td>10.725</td>
+                                <td>4.457</td>
+                                <td>120.2</td>
+                            </tr>
+                            <tr>
+                                <td>\(\mathbf{x}\)-\(\mathbf{v}\), Euler</td>
+                                <td>0.134</td>
+                                <td><b>0.508</b></td>
+                                <td>10.803</td>
+                                <td>3.646</td>
+                                <td>83.0</td>
+                            </tr>
+                            <tr>
+                                <td>Baseline (\(\mathbf{v}\)-\(\mathbf{v}\), Dopri5)</td>
+                                <td>0.134</td>
+                                <td>0.497</td>
+                                <td>10.720</td>
+                                <td>4.160</td>
+                                <td>103.4</td>
+                            </tr>
+                            <tr class="ours-row">
+                                <td>Ours (\(\mathbf{x}\)-\(\mathbf{v}\), logit-normal \(t\), Euler)</td>
+                                <td><b>0.087</b></td>
+                                <td>0.475</td>
+                                <td><b>10.507</b></td>
+                                <td><b>3.070</b></td>
+                                <td><b>62.4</b></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    </div>
+                    <p class="table-caption">
+                        Means over 20 evaluation repeats. &darr; lower is better, &uarr; higher is better, &rarr;
+                        closer to the real test motions is better. Ours uses 50 network evaluations per sample, while
+                        Dopri5 uses 149&ndash;208.
+                    </p>
+
+                    <h3 class="title is-5">From Baseline to Ours, one step at a time</h3>
+                    <p class="table-caption">The same prompt sampled from each recipe. Switching from
+                        \(\mathbf{v}\)- to \(\mathbf{x}\)-prediction removes most of the jitter; the adaptive
+                        Dopri5 solver does not.</p>
+                    <p class="prompt-caption handwritten">"a person walking like a zombie"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/zombie_vv_dopri5.mp4" type="video/mp4">
+                            </video>
+                            <p>Baseline: \(\mathbf{v}\)-\(\mathbf{v}\), Dopri5<br /><small>(Jerk 171.8)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/zombie_vv_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>\(\mathbf{v}\)-\(\mathbf{v}\), Euler<br /><small>(Jerk 134.8)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/zombie_xv_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>\(\mathbf{x}\)-\(\mathbf{v}\), Euler<br /><small>(Jerk 57.7)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/zombie_xv_logit_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>Ours: \(\mathbf{x}\)-\(\mathbf{v}\), logit-normal \(t\), Euler<br /><small>(Jerk 50.8)</small></p>
+                        </div>
+                    </div>
+                    <p class="prompt-caption handwritten">"person stands with arms outstretched then walks diagonally two steps"</p>
+                    <div class="columns is-centered is-mobile">
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/arms-walk_vv_dopri5.mp4" type="video/mp4">
+                            </video>
+                            <p>Baseline: \(\mathbf{v}\)-\(\mathbf{v}\), Dopri5<br /><small>(Jerk 146.5)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/arms-walk_vv_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>\(\mathbf{v}\)-\(\mathbf{v}\), Euler<br /><small>(Jerk 142.9)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/arms-walk_xv_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>\(\mathbf{x}\)-\(\mathbf{v}\), Euler<br /><small>(Jerk 55.5)</small></p>
+                        </div>
+                        <div class="column is-centered has-text-centered">
+                            <video class="lazy-clip" poster="" playsinline muted loop preload="none" width="100%">
+                                <source src="static/videos/ablation/arms-walk_xv_logit_euler.mp4" type="video/mp4">
+                            </video>
+                            <p>Ours: \(\mathbf{x}\)-\(\mathbf{v}\), logit-normal \(t\), Euler<br /><small>(Jerk 47.2)</small></p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">Comparison with Prior Methods</h2>
+                    <div class="table-container">
+                    <table class="table is-narrow is-hoverable results-table">
+                        <thead>
+                            <tr>
+                                <th>Model</th>
+                                <th>Repr.</th>
+                                <th>Pred.</th>
+                                <th>FID &darr;</th>
+                                <th>Top 1 &uarr;</th>
+                                <th>Bone &darr;<br /><small>mm/frame</small></th>
+                                <th>Accel. &rarr;<br /><small>m/s&sup2;</small></th>
+                                <th>Jerk &rarr;<br /><small>m/s&sup3;</small></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="real-row">
+                                <td>Real</td>
+                                <td>&ndash;</td>
+                                <td>&ndash;</td>
+                                <td>&ndash;</td>
+                                <td>0.500</td>
+                                <td>0.000</td>
+                                <td>2.764</td>
+                                <td>48.9</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2209.14916" target="_blank">MDM</a></td>
+                                <td>Redund.</td>
+                                <td>\(\mathbf{x}\)</td>
+                                <td>0.410</td>
+                                <td>0.438</td>
+                                <td>0.612</td>
+                                <td>2.322</td>
+                                <td>39.2</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2209.14916" target="_blank">MDM</a> (raw joints)</td>
+                                <td>Raw</td>
+                                <td>\(\mathbf{x}\)</td>
+                                <td>1.557</td>
+                                <td>0.371</td>
+                                <td>0.965</td>
+                                <td>2.273</td>
+                                <td>42.5</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2208.15001" target="_blank">MotionDiffuse</a></td>
+                                <td>Redund.</td>
+                                <td>\(\boldsymbol{\epsilon}\)</td>
+                                <td>0.945</td>
+                                <td>0.461</td>
+                                <td><b>0.417</b></td>
+                                <td>1.974</td>
+                                <td>40.1</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2212.04048" target="_blank">MLD</a>++</td>
+                                <td>Latent</td>
+                                <td>\(\boldsymbol{\epsilon}\)</td>
+                                <td>2.310</td>
+                                <td>0.494</td>
+                                <td>0.735</td>
+                                <td><b>2.777</b></td>
+                                <td><b>53.9</b></td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2404.19759" target="_blank">MotionLCM</a></td>
+                                <td>Latent</td>
+                                <td>\(\boldsymbol{\epsilon}\)</td>
+                                <td>2.579</td>
+                                <td>0.496</td>
+                                <td>0.895</td>
+                                <td>3.453</td>
+                                <td>74.7</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2505.19377" target="_blank">ACMDM</a></td>
+                                <td>Latent</td>
+                                <td>\(\mathbf{v}\)</td>
+                                <td>0.109</td>
+                                <td><b>0.508</b></td>
+                                <td>2.110</td>
+                                <td>3.140</td>
+                                <td>67.4</td>
+                            </tr>
+                            <tr>
+                                <td><a href="https://arxiv.org/abs/2505.19377" target="_blank">ACMDM</a> (raw joints)<sup>*</sup></td>
+                                <td>Raw</td>
+                                <td>\(\mathbf{v}\)</td>
+                                <td>0.134</td>
+                                <td>0.497</td>
+                                <td>2.095</td>
+                                <td>4.160</td>
+                                <td>103.4</td>
+                            </tr>
+                            <tr class="ours-row">
+                                <td>Ours</td>
+                                <td>Raw</td>
+                                <td>\(\mathbf{x}\)</td>
+                                <td><b>0.087</b></td>
+                                <td>0.475</td>
+                                <td>1.964</td>
+                                <td>3.070</td>
+                                <td>62.4</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    </div>
+                    <p class="table-caption">
+                        Text-to-motion diffusion methods on HumanML3D, all evaluated with the same evaluator; the
+                        physical-plausibility metrics are computed on the joint positions recovered from each
+                        representation. Means over 20 evaluation repeats. <sup>*</sup>ACMDM (raw joints) is our
+                        <span class="pred-baseline">Baseline</span>. See the paper for the full table.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero is-light">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">When and Why \(\mathbf{x}\)-Prediction Helps</h2>
+                    <div class="content has-text-justified">
+                        <p>
+                            <b>Capacity does not fix \(\mathbf{v}\)-prediction jitter.</b>
+                            Growing the model from 5M to 130M parameters lowers the Jerk of
+                            \(\mathbf{v}\)-\(\mathbf{v}\) by a third, but it remains jerkier than the 5M
+                            \(\mathbf{x}\)-\(\mathbf{v}\) model.
+                        </p>
+                        <p>
+                            <b>\(\mathbf{x}\)-prediction tolerates a bottleneck; \(\mathbf{v}\)-prediction does not.</b>
+                            Replacing the per-frame linear embedding with a low-rank one of width \(d\),
+                            \(\mathbf{x}\)-prediction compresses \(22 \times 3\)-dimensional frames to 16 dimensions at
+                            little cost, while \(\mathbf{v}\)-\(\mathbf{v}\) fails to train at any reduced rank: it must
+                            predict the noise, which lies outside the bottleneck.
+                        </p>
+                        <div class="has-text-centered">
+                            <!-- Export of figures/bottleneck_fid_jerk.pdf from the paper -->
+                            <img src="static/figures/bottleneck_fid_jerk.png" alt="Bottleneck FID vs Jerk"
+                                style="width: 70%;" />
+                        </div>
+                        <p>
+                            <b>Other representations close the gap, at a cost.</b>
+                            On autoencoder latents, \(\mathbf{v}\)-\(\mathbf{v}\) and \(\mathbf{x}\)-\(\mathbf{v}\)
+                            reach nearly the same FID and Jerk, as the autoencoder already compresses the motion and its
+                            decoder smooths the output. Redundant features also remove the jitter, but cost fidelity.
+                            \(\mathbf{x}\)-prediction with the logit-normal sampler on raw joints matches the latent
+                            models in Jerk and reaches the best FID, with neither an autoencoder nor hand-designed
+                            features.
+                        </p>
+                    </div>
+                    <div class="table-container">
+                    <table class="table is-narrow is-hoverable results-table">
+                        <thead>
+                            <tr>
+                                <th>Representation</th>
+                                <th>\(\mathbf{v}\)-\(\mathbf{v}\)<br /><small>uniform \(t\)</small></th>
+                                <th>\(\mathbf{x}\)-\(\mathbf{v}\)<br /><small>uniform \(t\)</small></th>
+                                <th>\(\mathbf{x}\)-\(\mathbf{v}\)<br /><small>logit-normal \(t\)</small></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>Raw joints</td>
+                                <td>0.149 / 120.2</td>
+                                <td>0.134 / 83.0</td>
+                                <td><b>0.087</b> / <b>62.4</b></td>
+                            </tr>
+                            <tr>
+                                <td>AE latents</td>
+                                <td><b>0.142</b> / <b>62.7</b></td>
+                                <td>0.172 / 66.2</td>
+                                <td>0.571 / 89.9</td>
+                            </tr>
+                            <tr>
+                                <td>Redundant features</td>
+                                <td><b>0.399</b> / 52.3</td>
+                                <td>0.513 / 81.1</td>
+                                <td>0.736 / <b>48.2</b></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    </div>
+                    <p class="table-caption">
+                        FID &darr; / Jerk &rarr; (m/s&sup3;) on HumanML3D for each representation. The Jerk of the real
+                        test motions is 48.9 m/s&sup3;.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <section class="section hero">
+        <div class="container is-max-desktop">
+            <div class="columns is-centered has-text-centered">
+                <div class="column is-four-fifths">
+                    <h2 class="title is-3">A Simple Recipe for Raw Motion</h2>
+                    <div class="content has-text-justified">
+                        <div class="recipe-box">
+                            <ol>
+                                <li>Predict the clean motion (\(\mathbf{x}\)-prediction).</li>
+                                <li>Compute the loss on velocity (\(\mathbf{v}\)-loss).</li>
+                                <li>Sample \(t\) from a logit-normal distribution during training.</li>
+                                <li>Sample with a simple fixed-step Euler solver.</li>
+                            </ol>
+                        </div>
+                        <p>
+                            Predicting \(\mathbf{x}\) is what removes the jitter, on both datasets and at every model
+                            size; neither the loss, nor capacity, nor an adaptive solver recovers it for
+                            \(\mathbf{v}\)-prediction. The other three choices build on it: the \(\mathbf{v}\)-loss gives
+                            the best fidelity, the logit-normal sampler lowers FID and Jerk further, and a fixed-step
+                            solver is enough once the output is \(\mathbf{x}\).
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+    <!-- BibTeX -->
+    <!-- TODO: update the BibTeX once the arXiv ID is assigned. -->
+    <section class="section" id="BibTeX">
+        <div class="container is-max-desktop content">
+            <h2 class="title">BibTeX</h2>
+            <pre><code>@article{cohan2026lessnoise,
+  title   = {Less Noise, More Motion: Revisiting Human Motion Diffusion},
+  author  = {Cohan, Setareh and van de Panne, Michiel},
+  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  year    = {2026}
+}</code></pre>
+        </div>
+    </section>
+
+
+    <footer class="footer">
+        <div class="columns is-centered">
+            <div class="column is-8">
+                <div class="content">
+                    <p>
+                        This website is licensed under a <a rel="license"
+                            href="http://creativecommons.org/licenses/by-sa/4.0/">Creative
+                            Commons Attribution-ShareAlike 4.0 International License</a>.
+                    </p>
+                    <p>
+                        Website source code based on the <a href="https://nerfies.github.io/"> Nerfies</a> project page.
+                        If you want to reuse their <a href="https://github.com/nerfies/nerfies.github.io">source
+                            code</a>, please credit them appropriately.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </footer>
+
+
+
+    <!-- Play result clips only while they are on screen, so the browser never decodes dozens at once. -->
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            var clips = document.querySelectorAll('video.lazy-clip');
+            if (!('IntersectionObserver' in window)) {
+                clips.forEach(function (v) { v.preload = 'auto'; v.play(); });
+                return;
+            }
+            var observer = new IntersectionObserver(function (entries) {
+                entries.forEach(function (entry) {
+                    var v = entry.target;
+                    if (entry.isIntersecting) {
+                        if (v.preload !== 'auto') { v.preload = 'auto'; v.load(); }
+                        var p = v.play();
+                        if (p && p.catch) { p.catch(function () {}); }
+                    } else {
+                        v.pause();
+                    }
+                });
+            }, { rootMargin: '200px 0px' });
+            clips.forEach(function (v) { observer.observe(v); });
+        });
+    </script>
+
+</body>
+
+</html>
